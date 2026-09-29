@@ -1,0 +1,13 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AwsConfigSim.App/AwsConfigSim.App.csproj" />
+    <Project Path="src/AwsConfigSim.Core/AwsConfigSim.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AwsConfigSim.Tests/AwsConfigSim.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/AwsConfigSim.UiSmoke/AwsConfigSim.UiSmoke.csproj" />
+    <Project Path="tools/AwsConfigSim.Verify/AwsConfigSim.Verify.csproj" />
+  </Folder>
+</Solution>
