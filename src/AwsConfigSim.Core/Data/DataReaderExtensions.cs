@@ -17,6 +17,10 @@ internal static class DataReaderExtensions
         return r.IsDBNull(i) ? null : r.GetString(i);
     }
 
+    /// <summary>列番号で NULL 可の文字列を取る。列名が重い大量読み出し用。</summary>
+    public static string? GetNullableString(this IDataRecord r, int ordinal) =>
+        r.IsDBNull(ordinal) ? null : r.GetString(ordinal);
+
     public static int GetInt32Or(this IDataRecord r, string name, int fallback = 0)
     {
         var i = r.GetOrdinal(name);

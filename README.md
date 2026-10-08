@@ -26,6 +26,7 @@ AWS のサービス一覧・利用料を確認し、選んだ構成から公式�
 | ④ | 最新の公式アイコンのダウンロード | `AwsIconPackageClient` / `AwsIconPackageInstaller` |
 | ⑤ | 選択した構成から構成図を自動作成 | `DiagramBuilder` / `SvgDiagramWriter` / `DiagramForm` |
 | ⑥ | 構成図の保存（DB / PNG / SVG / EMF） | `ArchitectureRepository` / `DiagramRenderer` |
+| ⑦ | ネットワーク疎通コストと経路の確認 | `NetworkPathSimulator` / `NetworkRepository` / `NetworkSimulatorForm` |
 
 ---
 
@@ -61,9 +62,15 @@ pwsh -File db/deploy.ps1
 pwsh -File db/deploy.ps1 -Server "localhost\SQLEXPRESS02" -Database "AwsConfigSimDb"
 ```
 
+`AwsConfigSimDb` には機能 ⑦ 用のマスターも入ります
+（Direct Connect のロケーション 5 件・デリバリーパートナー 14 社・接続方式 18 種・
+デバイス種別 13 種・可否 234 件）。
+
 すでに古い版で作った DB がある場合は、`db/03_migration_emf.sql` 以降の移行スクリプトを
 順に流してください。`05_migration_price_type.sql` と `06_migration_price_precision.sql` は
 利用料の表示に直接効くので、流し忘れると一覧の利用料が空欄または 0 になります。
+`07_migration_network.sql` は機能 ⑦ のテーブルを足すもので、流したあとに
+`pwsh -File db/deploy.ps1 -SeedOnly` でマスターを投入してください。
 
 ### 2. ビルドする
 
@@ -212,11 +219,119 @@ Word・Excel・PowerPoint は拡張メタファイルを優先して受け取る
 ファイルで渡す場合は `[名前を付けて保存]` で `.emf` を選びます。
 Word の `[挿入] > [画像] > [このデバイス]` からそのまま挿入できます。
 
+### ⑦ ネットワーク疎通コストと経路の確認
+
+`[ネットワーク] > [(7) 疎通コストと経路の確認]`、またはツールバーの `[(7) ネットワーク経路]` で開きます。
+
+接続元・接続方式・Direct Connect のロケーションとパートナーを選ぶと、次の 3 つが出ます。
+
+| タブ | 内容 |
+|------|------|
+| 判定 | 到達できるか / 条件付きか / 到達できないか。理由と公式ドキュメントへのリンク付き |
+| 経路 | 端末 → アクセス回線 → パートナー網 → DX ロケーション → AWS の区間ごとの遅延・帯域・暗号化 |
+| 費用 | AWS 側と回線事業者側に分けた月額の内訳。AWS 側は SKU 名と単価まで出ます |
+
+#### ① Direct Connect の接続経路（Equinix / Colt など）
+
+日本の 5 ロケーションと 14 社のデリバリーパートナーを登録してあります。
+AWS 公式のパートナー表の容量記号（`H` = 〜500 Mbps / `G` = 〜10 Gbps / `F` = 〜25 Gbps）を
+そのまま持っているので、たとえば次の判定ができます。
+
+| 組み合わせ | 判定 |
+|------------|------|
+| Equinix × Equinix TY2 × ホスト型 25 Gbps | 可（記号 F） |
+| Colt × アット東京 CC1 × ホスト型 10 Gbps | 可（記号 G） |
+| Colt × アット東京 CC1 × ホスト型 25 Gbps | **不可**（上限 10 Gbps を超える） |
+| Colt × Telehouse Osaka 2 | **不可**（このロケーションに対応していない） |
+| アルテリア × ホスト型 | **不可**（専用接続のみの対応） |
+
+| ロケーション | 対応パートナー（抜粋） |
+|--------------|------------------------|
+| Equinix TY2（東京） | Equinix / Colt / NTT ドコモビジネス / KDDI / ソフトバンク / Megaport / BBIX / アルテリア / NTT 東日本 / TOKAI / NRI |
+| アット東京 CC1（東京） | アット東京 / Colt / NTT ドコモビジネス / ソフトバンク / IIJ / Megaport / BBIX / アルテリア / TOKAI / NRI |
+| NEC 印西（千葉） | NEC / SCSK / BBIX / TOKAI |
+| Equinix OS1（大阪） | Equinix / Colt / NTT ドコモビジネス / KDDI / ソフトバンク / IIJ / Megaport / BBIX / アット東京 / TOKAI / NRI |
+| Telehouse Osaka 2（大阪） | KDDI / TOKAI |
+
+#### ② 疎通コストと経路の確認
+
+AWS 側の費用は **Price List から取り込んだ実データ** を SKU 名で引きます。
+
+| 方式 | 使う SKU |
+|------|----------|
+| 専用接続 | `APN1-<ロケーション>-PortUsage:{1G\|10G\|100G}` + `APN1-<ロケーション>-DataXfer-Out` |
+| ホスト型接続 | `APN1-<ロケーション>-HCPortUsage:{50M〜10G}` + 同上 |
+| Site-to-Site VPN | `APN1-VPN-Usage-Hours:ipsec.1` + `APN1-DataTransfer-Out-Bytes` |
+| Client VPN | `APN1-ClientVPN-EndpointHours` + `APN1-ClientVPN-ConnectionHours` + `APN1-PublicIPv4:InUseAddress` |
+| CloudFront | `JP-DataTransfer-Out-Bytes` + `JP-Requests-HTTPS-Proxy` |
+| IoT Core | `APN1-Messages` + `APN1-ConnectionMinutes`（LoRaWAN は `APN1-LoRaWAN-Messages`） |
+| VPC エンドポイント | `APN1-VpcEndpoint-Hours` + `APN1-VpcEndpoint-Bytes` |
+
+回線事業者の費用（DX ロケーションまでのアクセス回線、パートナーの接続サービス料、
+ラック代、モバイル回線など）は各社とも個別見積で公開定価がないため、**想定値** を持っています。
+Verified Access も Price List API に offerCode が無いため、公開ページの単価を使った想定値です。
+想定値の行には「想定値」列に ● が付き、根拠が画面下部に出ます。
+
+経路の往復遅延も、AWS が公開していないため距離からの想定値です。
+
+#### ③ 社外のタブレット（iPad など）からの利用
+
+社外のインターネット回線から使う端末として、iPad（社給・BYOD）・Android タブレット・
+スマートフォン・在宅 PC・モバイル PC を登録してあります。
+公開情報で確認できた制約をそのまま判定に入れています。
+
+| 接続方式 | iPad からの可否 | 根拠 |
+|----------|-----------------|------|
+| AWS Verified Access | **可** | VPN クライアントが不要でブラウザーだけで到達できる |
+| WorkSpaces（PCoIP） | **可** | 公式 iPad クライアントは PCoIP 対応（iPadOS 8.0〜17.0） |
+| WorkSpaces（DCV） | **不可** | iPad / Android のネイティブクライアントは DCV に非対応。Web アクセスに切り替える |
+| AWS Client VPN | **条件付き** | AWS 提供クライアントは Windows / macOS / Linux 専用。モバイルは OpenVPN 互換クライアントが要る。**デバイスポスチャを有効にしたエンドポイントには接続できない**（AWS 提供クライアント 6.2.0 以降が必須のため） |
+| AWS Client VPN（BYOD iPad） | **不可** | 証明書や構成ファイルを配って回収する統制が効かないため |
+| Direct Connect | **不可** | 拠点と AWS をつなぐ仕組みで、社外の端末からは直接のれない |
+
+速度と遅延の判定には AWS が明記しているしきい値を使っています。
+
+- **PCoIP**: 100 ms 未満が推奨 / 100〜200 ms は影響あり / 200〜375 ms は品質低下 / **375 ms 超で切断**
+- **DCV**: 250 ms 未満が推奨 / 250〜400 ms は品質低下
+- 帯域: 480p 動画を見る利用者 1 人あたり 1 Mbps 以上。DCV で Web カメラを使うなら上り 1.7 Mbps 以上
+- WorkSpaces は **VPC 内への VPN 経由では接続できず**、パブリック IP へのインターネット到達が必要
+
+#### ④ IoT デバイスの接続方式
+
+AWS IoT Core がデバイスエンドポイントで受け付ける方式を、ポートと認証方式まで登録してあります。
+
+| 方式 | ポート | 認証 | Publish / Subscribe |
+|------|--------|------|---------------------|
+| MQTT over TLS | TCP 8883 | X.509 クライアント証明書 | 両方 |
+| MQTT over TLS（ALPN） | TCP 443（`x-amzn-mqtt-ca`） | X.509 クライアント証明書 | 両方 |
+| MQTT over WebSocket | TCP 443 | SigV4 / カスタム認証 | 両方 |
+| HTTPS | TCP 8443、または TCP 443（`x-amzn-http-ca`） | X.509 / SigV4 / カスタム認証 | **送信のみ** |
+| VPC エンドポイント経由 | TCP 8883 / 443 | X.509 クライアント証明書 | 両方（閉域） |
+| IoT Core for LoRaWAN | ゲートウェイが LNS: WSS / CUPS: HTTPS | ゲートウェイ証明書 + DevEUI/AppKey | — |
+| IoT Greengrass | ローカル MQTT → TCP 8883 | X.509 クライアント証明書 | 両方 |
+
+判定に入れている制約（いずれも公式ドキュメントに記載があるもの）:
+
+- メッセージは **最大 128 KB**。課金は **5 KB 単位** なので、12 KB のメッセージは 3 件分として数えます
+- VPC エンドポイント経由では **MQTT のキープアライブが 230 秒に丸められ**、
+  **1 エンドポイントあたり同時接続 10 万台** まで。プライベート DNS が自動で有効にならないため
+  Route 53 のプライベートホストゾーンに別名レコードが要ります
+- **AWS IoT Core for LoRaWAN は東京リージョンに対応**。一方
+  **AWS IoT Core for Amazon Sidewalk は us-east-1 のみ** なので国内構成では選べません
+- LoRaWAN センサーは IP を持たないため、MQTT で IoT Core に直接つなぐ構成は不可と判定します
+- 台数 × 送信頻度 × メッセージサイズから必要な上り帯域を出し、
+  デバイスの想定上り帯域を超えていれば警告します
+
+#### 保存と書き出し
+
+- `[このシナリオを保存]` で条件・経路・判定・費用を DB に保存し、`[保存済みシナリオ]` から読み戻せます
+- `[CSV に書き出す]` で条件・経路・判定・費用を 1 本の CSV にまとめます（Excel 用に BOM 付き）
+
 ---
 
 ## 動作確認
 
-### 単体テスト・結合テスト（161 件）
+### 単体テスト・結合テスト（212 件）
 
 ```bash
 dotnet test tests/AwsConfigSim.Tests
@@ -229,6 +344,7 @@ dotnet test tests/AwsConfigSim.Tests
 | 構成図 | 30 | 配置・接続・費用計算・格子配置 |
 | 描画 | 25 | SVG 生成・ID 衝突の回避・文字の折り返し |
 | 基準通貨 | 18 | 表示通貨と基準通貨の併記 |
+| ネットワーク (7) | 51 | 経路の組み立て・到達性の判定・パートナーの容量・RTT のしきい値・費用の算出 |
 | 設定ファイル | 4 | `appsettings.json` の妥当性 |
 
 SQL Server に接続できない環境では、DB を使うテストは理由を示して失敗します
@@ -238,7 +354,7 @@ SQL Server に接続できない環境では、DB を使うテストは理由を
 ### 通し検証（Core の機能 ③④⑤⑥ を実際に実行）
 
 ```bash
-dotnet run --project tools/AwsConfigSim.Verify -- <出力フォルダー> [icons] [prices] [app]
+dotnet run --project tools/AwsConfigSim.Verify -- <出力フォルダー> [icons] [prices] [app] [network]
 ```
 
 引数を省略するとすべて実行します。実際に AWS へ接続してアイコンと価格を取得し、
@@ -266,14 +382,18 @@ aws-config-simulator/
 │   ├── 02_seed.sql                      分類・リージョン・75 サービス
 │   ├── 03_migration_emf.sql             書き出し形式に EMF を追加
 │   ├── 04_migration_base_currency.sql   基準通貨の併記
+│   ├── 02b_seed_network.sql             DX ロケーション・パートナー・接続方式・デバイス
+│   ├── 02c_seed_network_support.sql     デバイス × 接続方式の可否、回線費用の想定値
 │   ├── 05_migration_price_type.sql      price_type を OnDemand に
 │   ├── 06_migration_price_precision.sql 単価の桁を 28,12 に
+│   ├── 07_migration_network.sql         機能 (7) のテーブル
 │   └── deploy.ps1
 ├── src/
 │   ├── AwsConfigSim.Core/
 │   │   ├── AwsApi/      Price List API・アイコン ZIP の取得と取り込み
 │   │   ├── Data/        リポジトリ
 │   │   ├── Diagram/     構成図の組み立て
+│   │   ├── Network/     経路の組み立て・到達性の判定・費用の算出
 │   │   ├── Models/      モデル
 │   │   └── Rendering/   SVG / PNG / EMF の生成
 │   └── AwsConfigSim.App/
@@ -338,6 +458,17 @@ aws-config-simulator/
 |--------|-----|
 | AWS Price List Bulk API | <https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/price-changes.html> |
 | AWS アーキテクチャアイコン | <https://aws.amazon.com/architecture/icons/> |
+| AWS Direct Connect ロケーション | <https://aws.amazon.com/jp/directconnect/locations/> |
+| AWS Direct Connect パートナー | <https://aws.amazon.com/jp/directconnect/partners/> |
+| AWS Direct Connect 料金 | <https://aws.amazon.com/directconnect/pricing/> |
+| AWS Client VPN | <https://docs.aws.amazon.com/vpn/latest/clientvpn-admin/what-is.html> |
+| AWS Site-to-Site VPN トンネル | <https://docs.aws.amazon.com/vpn/latest/s2svpn/VPNTunnels.html> |
+| AWS Verified Access | <https://docs.aws.amazon.com/verified-access/latest/ug/what-is-verified-access.html> |
+| WorkSpaces クライアントのネットワーク要件 | <https://docs.aws.amazon.com/workspaces/latest/adminguide/workspaces-network-requirements.html> |
+| WorkSpaces iPad クライアント | <https://docs.aws.amazon.com/workspaces/latest/userguide/amazon-workspaces-ipad-client.html> |
+| AWS IoT Core デバイス通信プロトコル | <https://docs.aws.amazon.com/iot/latest/developerguide/protocols.html> |
+| AWS IoT Core の VPC エンドポイント | <https://docs.aws.amazon.com/iot/latest/developerguide/IoTCore-VPC.html> |
+| AWS IoT Core for LoRaWAN のエンドポイント | <https://docs.aws.amazon.com/general/latest/gr/iot-lorawan.html> |
 
 公式アイコンは AWS の利用条件に従ってアーキテクチャ図の中でのみ使用しています。
 アプリ自身のアイコンには使わず、`build/make-icon.ps1` で描いた図柄を使っています。

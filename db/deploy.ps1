@@ -32,8 +32,11 @@ function Invoke-SqlFile([string] $FileName) {
     if ($LASTEXITCODE -ne 0) { throw "sqlcmd failed for $FileName (exit $LASTEXITCODE)" }
 }
 
+# マスターの投入順。02b/02c は機能 (7) ネットワーク経路シミュレーション用。
+$seedFiles = @('02_seed.sql', '02b_seed_network.sql', '02c_seed_network_support.sql')
+
 if ($SeedOnly) {
-    Invoke-SqlFile '02_seed.sql'
+    foreach ($f in $seedFiles) { Invoke-SqlFile $f }
     Write-Host "master data reloaded: [$Database] on [$Server]" -ForegroundColor Green
     return
 }
@@ -53,7 +56,7 @@ if (-not $Force -and $LASTEXITCODE -eq 0 -and ($exists -join '').Trim() -eq '1')
 }
 
 Invoke-SqlFile '01_schema.sql'
-Invoke-SqlFile '02_seed.sql'
+foreach ($f in $seedFiles) { Invoke-SqlFile $f }
 
 Write-Host "deployment completed: [$Database] on [$Server]" -ForegroundColor Green
 Write-Host "アプリを起動し、[(4) 公式アイコン取得] と [(3) 最新情報に更新] を実行してください。" -ForegroundColor Green

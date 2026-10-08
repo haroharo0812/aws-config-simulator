@@ -56,6 +56,7 @@ internal static partial class Program
             RunIconBrowser(services);
             RunArchitectureList(services);
             RunUpdateHistory(services);
+            RunNetworkSimulator(services);
         }
         catch (Exception ex)
         {
@@ -385,6 +386,55 @@ internal static partial class Program
     /// 画面のコピー (CopyFromScreen) だと他のウィンドウが手前に来たときにそちらが写ってしまうため、
     /// ウィンドウ自身に描かせる PrintWindow を使う。取れなかったときだけ画面コピーに落とす。
     /// </summary>
+    /// <summary>機能 (7)：ネットワーク経路シミュレーションの画面を開いて操作する。</summary>
+    private static void RunNetworkSimulator(SimulatorServices services)
+    {
+        Step("(7) ネットワーク経路シミュレーション", () =>
+        {
+            using var form = new NetworkSimulatorForm(services, services.DefaultRegion, services.DefaultCurrency);
+            Show(form);
+
+            // 専用接続 (Equinix TY2 / 10 Gbps)
+            form.AutomationSelect("hq-pc", "dx-dedicated", "EqTY2", "equinix", 10000);
+            Capture(form, "10_network_dx");
+            var dx = form.AutomationResult
+                     ?? throw new InvalidOperationException("計算結果がありません。");
+            if (dx.Legs.Count < 5) throw new InvalidOperationException($"経路の区間が少なすぎます: {dx.Legs.Count}");
+            if (dx.AwsMonthly <= 0) throw new InvalidOperationException("AWS 費用が 0 です。");
+
+            // Colt のホスト型接続
+            form.AutomationSelect("branch-pc", "dx-hosted", "ATTC1", "colt", 1000);
+            Capture(form, "11_network_hosted");
+            var hosted = form.AutomationResult!;
+            if (hosted.AwsMonthly <= 0) throw new InvalidOperationException("ホスト型の費用が 0 です。");
+
+            // iPad から WorkSpaces (DCV は不可になるはず)
+            form.AutomationSelect("ipad-corp", "workspaces-dcv");
+            Capture(form, "12_network_ipad_blocked");
+            var blocked = form.AutomationResult!;
+            if (blocked.Verdict != "blocked")
+                throw new InvalidOperationException($"iPad × DCV が不可になっていません: {blocked.Verdict}");
+
+            // IoT センサー
+            form.AutomationSelect("iot-wifi", "iot-mqtt-tls");
+            Capture(form, "13_network_iot");
+            var iot = form.AutomationResult!;
+            if (!iot.Costs.Any(c => c.SkuName == "APN1-Messages"))
+                throw new InvalidOperationException("IoT のメッセージ課金が出ていません。");
+
+            var csv = NetworkSimulatorForm.BuildCsv(iot);
+            if (!csv.Contains("経路") || !csv.Contains("費用"))
+                throw new InvalidOperationException("CSV に経路や費用が入っていません。");
+
+            form.Close();
+            Pump(3);
+
+            return $"DX 区間 {dx.Legs.Count} / AWS {dx.AwsMonthly:N2} {dx.Request.CurrencyCode} / "
+                 + $"ホスト型 {hosted.AwsMonthly:N2} / iPad×DCV={blocked.Verdict} / "
+                 + $"IoT 費用 {iot.Costs.Count} 行 / CSV {csv.Length:N0} 文字";
+        });
+    }
+
     private static void Capture(Form form, string name)
     {
         Pump(6);

@@ -111,10 +111,16 @@ public sealed class MainForm : Form
             (_, _) => BuildDiagramFromSelection()));
         arch.DropDownItems.Add(new ToolStripMenuItem("保存済みの構成を開く(&O)...", null, (_, _) => ShowArchitectureList()));
 
+        var net = new ToolStripMenuItem("ネットワーク(&N)");
+        net.DropDownItems.Add(new ToolStripMenuItem("(7) 疎通コストと経路の確認(&S)...", null,
+            (_, _) => ShowNetworkSimulator()));
+        net.DropDownItems.Add(new ToolStripMenuItem("保存済みのネットワークシナリオ(&L)...", null,
+            (_, _) => ShowNetworkScenarioList()));
+
         var help = new ToolStripMenuItem("ヘルプ(&H)");
         help.DropDownItems.Add(new ToolStripMenuItem("バージョン情報(&A)...", null, (_, _) => ShowAbout()));
 
-        menu.Items.AddRange(new ToolStripItem[] { file, data, arch, help });
+        menu.Items.AddRange(new ToolStripItem[] { file, data, arch, net, help });
         return menu;
     }
 
@@ -179,6 +185,9 @@ public sealed class MainForm : Form
         var btnSaved = new ToolStripButton("保存済み構成") { DisplayStyle = ToolStripItemDisplayStyle.Text };
         btnSaved.Click += (_, _) => ShowArchitectureList();
 
+        var btnNetwork = new ToolStripButton("(7) ネットワーク経路") { DisplayStyle = ToolStripItemDisplayStyle.Text };
+        btnNetwork.Click += (_, _) => ShowNetworkSimulator();
+
         tool.Items.AddRange(new ToolStripItem[]
         {
             new ToolStripLabel("リージョン:"), _cboRegion,
@@ -187,7 +196,7 @@ public sealed class MainForm : Form
             new ToolStripLabel("分類:"), _cboCategory,
             new ToolStripLabel("検索:"), _txtKeyword, btnSearch, _chkPricedOnly, btnClear,
             new ToolStripSeparator(),
-            btnUpdate, btnIcons, btnDiagram, btnSaved,
+            btnUpdate, btnIcons, btnDiagram, btnSaved, btnNetwork,
         });
         return tool;
     }
@@ -698,6 +707,30 @@ public sealed class MainForm : Form
         return DiagramBuilder.Build(name, inputs, CurrentRegion, CurrentCurrency,
             description: $"サービス一覧から {inputs.Count} 件を選択して自動生成しました。",
             baseCurrencyCode: Core.Models.Currencies.Base);
+    }
+
+    /// <summary>機能 (7)：ネットワーク疎通コストと経路の確認。</summary>
+    private void ShowNetworkSimulator()
+    {
+        try
+        {
+            using var form = new NetworkSimulatorForm(_services, CurrentRegion, CurrentCurrency);
+            form.ShowDialog(this);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this,
+                ex.Message + Environment.NewLine + Environment.NewLine
+                + "マスターが入っていない場合は db/07_migration_network.sql を流し、"
+                + "db/deploy.ps1 -SeedOnly を実行してください。",
+                "(7) ネットワーク経路シミュレーション", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void ShowNetworkScenarioList()
+    {
+        using var form = new NetworkScenarioListForm(_services);
+        form.ShowDialog(this);
     }
 
     private void ShowArchitectureList()

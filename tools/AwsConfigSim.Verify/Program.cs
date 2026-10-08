@@ -4,6 +4,7 @@ using AwsConfigSim.Core.AwsApi;
 using AwsConfigSim.Core.Data;
 using AwsConfigSim.Core.Diagram;
 using AwsConfigSim.Core.Models;
+using AwsConfigSim.Core.Network;
 using AwsConfigSim.Core.Rendering;
 
 namespace AwsConfigSim.Verify;
@@ -63,6 +64,11 @@ internal static class Program
         if (runApp)
         {
             RunAppChecks(svc, outDir);
+        }
+
+        if (all || steps.Contains("network"))
+        {
+            RunNetworkChecks(svc);
         }
 
         Check("更新履歴", () =>
@@ -247,6 +253,164 @@ internal static class Program
             "検証用 3 層 Web 構成", inputs, region, svc.DefaultCurrency,
             description: "通し検証で自動生成した構成です。");
     }
+
+    /// <summary>機能 (7)：経路の組み立て・到達性の判定・費用の算出を実データで確かめる。</summary>
+    private static void RunNetworkChecks(SimulatorServices svc)
+    {
+        var masters = svc.NetworkMasters;
+        var sim = svc.CreateNetworkSimulator();
+        var region = svc.DefaultRegion;
+
+        Check("(7) ネットワークマスター", () =>
+        {
+            if (masters.Locations.Count < 4) throw new InvalidOperationException($"DX ロケーションが少なすぎます: {masters.Locations.Count}");
+            if (masters.Partners.Count < 10) throw new InvalidOperationException($"パートナーが少なすぎます: {masters.Partners.Count}");
+            if (masters.Methods.Count < 15) throw new InvalidOperationException($"接続方式が少なすぎます: {masters.Methods.Count}");
+            if (masters.Devices.Count < 10) throw new InvalidOperationException($"デバイス種別が少なすぎます: {masters.Devices.Count}");
+            if (masters.Support.Count < masters.Devices.Count * masters.Methods.Count)
+                throw new InvalidOperationException($"可否表に抜けがあります: {masters.Support.Count}");
+
+            var equinix = masters.FindPartner("equinix") ?? throw new InvalidOperationException("Equinix がありません。");
+            var ty2 = equinix.Locations.FirstOrDefault(l => l.LocationCode == "EqTY2")
+                      ?? throw new InvalidOperationException("Equinix TY2 の対応がありません。");
+            if (ty2.HostedMaxMbps != 25000) throw new InvalidOperationException($"Equinix TY2 の上限が想定と違います: {ty2.HostedMaxMbps}");
+
+            var colt = masters.FindPartner("colt") ?? throw new InvalidOperationException("Colt がありません。");
+            if (colt.Locations.Count < 3) throw new InvalidOperationException($"Colt の対応ロケーションが少なすぎます: {colt.Locations.Count}");
+
+            return $"ロケーション {masters.Locations.Count} / パートナー {masters.Partners.Count} / "
+                 + $"方式 {masters.Methods.Count} / デバイス {masters.Devices.Count} / 可否 {masters.Support.Count}";
+        });
+
+        Check("(7) Direct Connect 専用接続 (Equinix TY2 / 10G)", () =>
+        {
+            var r = sim.Simulate(NewRequest(svc, region, "hq-pc", "dx-dedicated", "EqTY2", "equinix", 10000));
+            var port = r.Costs.FirstOrDefault(c => c.SkuName == "APN1-EqTY2-PortUsage:10G")
+                       ?? throw new InvalidOperationException("ポート料金の行がありません。");
+            if (port.UnitPrice <= 0) throw new InvalidOperationException("ポート単価が価格表から引けていません。");
+            if (r.Legs.Count < 5) throw new InvalidOperationException($"経路の区間が少なすぎます: {r.Legs.Count}");
+            if (r.AwsMonthly <= 0) throw new InvalidOperationException("AWS 費用が 0 です。");
+
+            return $"区間 {r.Legs.Count} / 往復 {r.TotalRttMs:N0} ms / "
+                 + $"AWS {r.AwsMonthly:N2} {r.Request.CurrencyCode} / 回線 {r.CircuitMonthlyJpy:N0} 円 / 判定 {r.Verdict}";
+        });
+
+        Check("(7) Colt のホスト型接続 (アット東京 / 1G)", () =>
+        {
+            var r = sim.Simulate(NewRequest(svc, region, "branch-pc", "dx-hosted", "ATTC1", "colt", 1000));
+            var port = r.Costs.FirstOrDefault(c => c.SkuName == "APN1-ATTC1-HCPortUsage:1G")
+                       ?? throw new InvalidOperationException("ホスト型ポート料金の行がありません。");
+            if (port.UnitPrice <= 0) throw new InvalidOperationException("ホスト型の単価が価格表から引けていません。");
+
+            return $"単価 {port.UnitPrice:N4} / AWS {r.AwsMonthly:N2} {r.Request.CurrencyCode} / 判定 {r.Verdict}";
+        });
+
+        Check("(7) 上限を超えるホスト型接続は不可と判定される", () =>
+        {
+            // Colt は容量記号 G (最大 10 Gbps)。25 Gbps を要求したら止まるはず。
+            var req = NewRequest(svc, region, "branch-pc", "dx-hosted", "ATTC1", "colt", 10000);
+            req.BandwidthMbps = 25000;
+            var r = sim.Simulate(req);
+
+            if (r.Verdict != "blocked") throw new InvalidOperationException($"不可と判定されませんでした: {r.Verdict}");
+            var f = r.Findings.FirstOrDefault(x => x.Title.Contains("上限"))
+                    ?? throw new InvalidOperationException("上限超過の指摘がありません。");
+            return f.Title;
+        });
+
+        Check("(7) iPad から WorkSpaces (DCV は不可・PCoIP は可)", () =>
+        {
+            var dcv = sim.Simulate(NewRequest(svc, region, "ipad-corp", "workspaces-dcv"));
+            if (dcv.Verdict != "blocked") throw new InvalidOperationException($"DCV が不可になっていません: {dcv.Verdict}");
+
+            var pcoip = sim.Simulate(NewRequest(svc, region, "ipad-corp", "workspaces-pcoip"));
+            if (pcoip.Verdict == "blocked") throw new InvalidOperationException("PCoIP が不可になっています。");
+
+            return $"DCV={dcv.Verdict} / PCoIP={pcoip.Verdict} (往復 {pcoip.TotalRttMs:N0} ms) / "
+                 + $"指摘: {string.Join(" | ", pcoip.Findings.Select(x => x.LevelLabel + ":" + x.Title))}";
+        });
+
+        Check("(7) iPad から Client VPN は条件付き", () =>
+        {
+            var r = sim.Simulate(NewRequest(svc, region, "ipad-corp", "client-vpn"));
+            if (r.Verdict != "conditional") throw new InvalidOperationException($"条件付きになっていません: {r.Verdict}");
+
+            var endpoint = r.Costs.FirstOrDefault(c => c.SkuName == "APN1-ClientVPN-EndpointHours")
+                           ?? throw new InvalidOperationException("エンドポイント料金の行がありません。");
+            if (endpoint.UnitPrice <= 0) throw new InvalidOperationException("Client VPN の単価が引けていません。");
+
+            return $"判定 {r.Verdict} / 指摘 {r.Findings.Count} 件 / AWS {r.AwsMonthly:N2} {r.Request.CurrencyCode}";
+        });
+
+        Check("(7) IoT センサーから MQTT over TLS", () =>
+        {
+            var req = NewRequest(svc, region, "iot-wifi", "iot-mqtt-tls");
+            req.DeviceCount = 500;
+            req.MessagesPerDevicePerDay = 1440;
+            req.MessageSizeKb = 1;
+            var r = sim.Simulate(req);
+
+            var msg = r.Costs.FirstOrDefault(c => c.SkuName == "APN1-Messages")
+                      ?? throw new InvalidOperationException("メッセージ課金の行がありません。");
+            if (msg.UnitPrice <= 0) throw new InvalidOperationException("IoT のメッセージ単価が引けていません。");
+            if (msg.Quantity != 500m * 1440m * 30m)
+                throw new InvalidOperationException($"メッセージ件数が合いません: {msg.Quantity}");
+
+            return $"メッセージ {msg.Quantity:N0} 件 / AWS {r.AwsMonthly:N2} {r.Request.CurrencyCode} / 判定 {r.Verdict} / "
+                 + $"指摘: {string.Join(" | ", r.Findings.Select(x => x.LevelLabel + ":" + x.Title))}";
+        });
+
+        Check("(7) LoRaWAN センサーは MQTT 直結を不可と判定", () =>
+        {
+            var blocked = sim.Simulate(NewRequest(svc, region, "iot-lora", "iot-mqtt-tls"));
+            if (blocked.Verdict != "blocked") throw new InvalidOperationException($"不可になっていません: {blocked.Verdict}");
+
+            var ok = sim.Simulate(NewRequest(svc, region, "iot-lora", "iot-lorawan"));
+            if (ok.Verdict == "blocked") throw new InvalidOperationException("LoRaWAN が不可になっています。");
+
+            return $"MQTT 直結={blocked.Verdict} / LoRaWAN={ok.Verdict} / AWS {ok.AwsMonthly:N2} {ok.Request.CurrencyCode}";
+        });
+
+        Check("(7) シナリオの保存と読み戻し", () =>
+        {
+            var req = NewRequest(svc, region, "hq-pc", "dx-dedicated", "EqTY2", "equinix", 10000);
+            req.ScenarioName = "検証用シナリオ " + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            req.Description = "通し検証で作成";
+
+            var r = sim.Simulate(req);
+            var id = svc.Networks.Save(r);
+
+            var loaded = svc.Networks.LoadRequest(id)
+                         ?? throw new InvalidOperationException("読み戻せません。");
+            if (loaded.MethodCode != req.MethodCode || loaded.DxPartnerCode != req.DxPartnerCode)
+                throw new InvalidOperationException("読み戻した条件が一致しません。");
+
+            var list = svc.Networks.GetScenarios();
+            if (list.All(x => x.ScenarioId != id)) throw new InvalidOperationException("一覧に出てきません。");
+
+            svc.Networks.Delete(id);
+            return $"scenario_id={id} で保存・読み戻し・削除に成功";
+        });
+    }
+
+    private static NetworkScenarioRequest NewRequest(
+        SimulatorServices svc, AwsRegion region, string device, string method,
+        string? location = null, string? partner = null, decimal bandwidth = 1000) => new()
+    {
+        RegionId = region.RegionId,
+        RegionName = region.ArmRegionName,
+        CurrencyCode = svc.DefaultCurrency,
+        DeviceCode = device,
+        MethodCode = method,
+        DxLocationCode = location,
+        DxPartnerCode = partner,
+        BandwidthMbps = bandwidth,
+        MonthlyGb = 500,
+        DeviceCount = 10,
+        ConnectedHoursPerDay = 8,
+        MessagesPerDevicePerDay = 1440,
+        MessageSizeKb = 1,
+    };
 
     private static int CountOverlaps(Architecture arch)
     {

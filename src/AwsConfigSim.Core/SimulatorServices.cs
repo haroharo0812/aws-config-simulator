@@ -18,6 +18,7 @@ public sealed class SimulatorServices
         Icons = new IconRepository(Factory);
         Architectures = new ArchitectureRepository(Factory);
         Logs = new UpdateLogRepository(Factory);
+        Networks = new NetworkRepository(Factory);
         IconSource = new DbIconSource(Icons);
         WorkRoot = workRoot ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AwsConfigSim");
@@ -29,6 +30,9 @@ public sealed class SimulatorServices
     public IconRepository Icons { get; }
     public ArchitectureRepository Architectures { get; }
     public UpdateLogRepository Logs { get; }
+
+    /// <summary>機能 (7) ネットワーク経路シミュレーションのマスターとシナリオ。</summary>
+    public NetworkRepository Networks { get; }
     public DbIconSource IconSource { get; }
 
     /// <summary>ZIP とアイコンの展開先。</summary>
@@ -74,6 +78,16 @@ public sealed class SimulatorServices
     /// </summary>
     public decimal? JpyPerUsd =>
         decimal.TryParse(GetSetting("JpyPerUsd", string.Empty), out var v) && v > 0 ? v : null;
+
+    private Network.NetworkMasters? _networkMasters;
+
+    /// <summary>ネットワーク関連のマスター。初回に読んで使い回す。</summary>
+    public Network.NetworkMasters NetworkMasters =>
+        _networkMasters ??= Network.NetworkMasters.Load(Networks);
+
+    public void ReloadNetworkMasters() => _networkMasters = null;
+
+    public Network.NetworkPathSimulator CreateNetworkSimulator() => new(NetworkMasters, Networks);
 
     public AwsRegion? FindRegion(string armRegionName) =>
         Master.GetRegions().FirstOrDefault(r =>
